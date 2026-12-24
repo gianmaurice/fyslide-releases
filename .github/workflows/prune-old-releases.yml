@@ -1,0 +1,43 @@
+# Keeps the newest 5 versions and deletes older ones together with their tags. Runs whenever a version is published, so this
+# repo stays small by itself. Never touches drafts, pre-releases, the version marked "Latest" or a tag that is not vX.Y.Z.
+name: prune-old-releases
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only list what would be deleted
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: prune-old-releases
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      KEEP: 5
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+    steps:
+      - name: Delete all but the newest versions
+        run: |
+          set -euo pipefail
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 200 --json tagName,isDraft,isPrerelease,isLatest |
+            jq -r --argjson keep "$KEEP" '
+              [ .[] | select((.isDraft or .isPrerelease) | not) | select(.tagName | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")) ]
+              | sort_by(.tagName[1:] | split(".") | map(tonumber)) | reverse
+              | .[$keep:][] | select(.isLatest | not) | .tagName' > old.txt
+          echo "versions to delete: $(wc -l < old.txt)"
+          while read -r tag; do
+            if [ "$DRY_RUN" = "true" ]; then echo "would delete $tag"; continue; fi
+            gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+            echo "deleted $tag"
+          done < old.txt
